@@ -21,8 +21,42 @@ jobs:
     name: Build NimSheet for Windows
     runs-on: windows-latest
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Extract NimSheet project ZIP
+        id: extract
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'NimSheet-GitHub-Ready.zip'
+          if (-not (Test-Path $archive)) {
+            throw "Project archive not found: $archive"
+          }
+
+          $destination = Join-Path $env:RUNNER_TEMP 'nimsheet-source'
+          if (Test-Path $destination) {
+            Remove-Item $destination -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+
+          $nimbleFile = Get-ChildItem -Path $destination -Filter 'nimsheet.nimble' -File -Recurse |
+            Select-Object -First 1
+          if ($null -eq $nimbleFile) {
+            throw 'nimsheet.nimble was not found inside NimSheet-GitHub-Ready.zip'
+          }
+
+          $projectDir = $nimbleFile.Directory.FullName
+          if (-not (Test-Path (Join-Path $projectDir 'src/main.nim'))) {
+            throw "src/main.nim was not found in extracted project directory: $projectDir"
+          }
+          if (-not (Test-Path (Join-Path $projectDir 'tests/test_all.nim'))) {
+            throw "tests/test_all.nim was not found in extracted project directory: $projectDir"
+          }
+
+          "project_dir=$projectDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Project directory: $projectDir"
+          Get-ChildItem -Path $projectDir
 
       - name: Install Nim 2.2.0
         uses: jiro4989/setup-nim-action@v2
@@ -37,33 +71,56 @@ jobs:
           nimble --version
 
       - name: Install project dependencies
-        run: nimble install --depsOnly -y
+        shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          Set-Location $env:PROJECT_DIR
+          nimble install --depsOnly -y
 
       - name: Create distribution folder
         shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path dist | Out-Null
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          Set-Location $env:PROJECT_DIR
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
 
       - name: Compile Windows GUI executable
-        run: nim c -d:release --app:gui --path:src -o:dist/NimSheet.exe src/main.nim
+        shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          Set-Location $env:PROJECT_DIR
+          nim c -d:release --app:gui --path:src -o:dist/NimSheet.exe src/main.nim
 
       - name: Verify executable was created
         shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
         run: |
-          if (-not (Test-Path 'dist/NimSheet.exe')) {
-            throw 'Build did not produce dist/NimSheet.exe'
+          Set-Location $env:PROJECT_DIR
+          $exe = Join-Path $env:PROJECT_DIR 'dist/NimSheet.exe'
+          if (-not (Test-Path $exe)) {
+            throw "Build did not produce executable: $exe"
           }
-          Get-Item 'dist/NimSheet.exe' | Format-List Name, Length, FullName
+          Get-Item $exe | Format-List Name, Length, FullName
 
       - name: Run test suite
-        run: nim c -r --path:src tests/test_all.nim
+        shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          Set-Location $env:PROJECT_DIR
+          nim c -r --path:src tests/test_all.nim
 
       - name: Upload Windows executable
-        if: ${{ always() }}
+        if: ${{ always() && steps.extract.outputs.project_dir != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: NimSheet-Windows-exe
-          path: dist/NimSheet.exe
-          if-no-files-found: error
+          path: ${{ steps.extract.outputs.project_dir }}/dist/NimSheet.exe
+          if-no-files-found: warn
           retention-days: 30
 
   release:
