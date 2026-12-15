@@ -78,6 +78,26 @@ jobs:
           Set-Location $env:PROJECT_DIR
           nimble install --depsOnly -y
 
+      - name: Apply wNim Nim 2.2 compatibility workaround
+        shell: pwsh
+        run: |
+          $nimbleRoot = Join-Path $HOME '.nimble\pkgs2'
+          $resizer = Get-ChildItem -Path $nimbleRoot -Filter 'wResizer.nim' -File -Recurse |
+            Where-Object { $_.FullName -match '[\\/]wnim-[^\\/]+[\\/]wNim[\\/]private[\\/]wResizer\.nim$' } |
+            Select-Object -First 1
+          if ($null -eq $resizer) {
+            throw "wNim private/wResizer.nim was not found under $nimbleRoot"
+          }
+
+          $source = Get-Content -LiteralPath $resizer.FullName -Raw
+          $target = 'self.mObjects = initHashSet[wResizable]()'
+          if (-not $source.Contains($target)) {
+            throw "Expected wNim compatibility line was not found in $($resizer.FullName)"
+          }
+          $source = $source.Replace($target, '# Nim 2.2 compatibility: HashSet[wResizable] is default-initialized')
+          Set-Content -LiteralPath $resizer.FullName -Value $source -Encoding utf8
+          Write-Host "Applied upstream-reported workaround to $($resizer.FullName)"
+
       - name: Create distribution folder
         shell: pwsh
         env:
@@ -143,3 +163,4 @@ jobs:
           name: NimSheet ${{ github.ref_name }}
           files: dist/NimSheet.exe
           generate_release_notes: true
+          
