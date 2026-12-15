@@ -1,0 +1,88 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build NimSheet for Windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Nim 2.2.0
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.2.0'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          nim --version
+          nimble --version
+
+      - name: Install project dependencies
+        run: nimble install --depsOnly -y
+
+      - name: Create distribution folder
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+      - name: Compile Windows GUI executable
+        run: nim c -d:release --app:gui --path:src -o:dist/NimSheet.exe src/main.nim
+
+      - name: Verify executable was created
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'dist/NimSheet.exe')) {
+            throw 'Build did not produce dist/NimSheet.exe'
+          }
+          Get-Item 'dist/NimSheet.exe' | Format-List Name, Length, FullName
+
+      - name: Run test suite
+        run: nim c -r --path:src tests/test_all.nim
+
+      - name: Upload Windows executable
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: NimSheet-Windows-exe
+          path: dist/NimSheet.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish tagged Windows release
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows executable
+        uses: actions/download-artifact@v4
+        with:
+          name: NimSheet-Windows-exe
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: NimSheet ${{ github.ref_name }}
+          files: dist/NimSheet.exe
+          generate_release_notes: true
