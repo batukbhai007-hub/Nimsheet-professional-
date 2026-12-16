@@ -1,0 +1,142 @@
+name: Build NimSheet Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'NimSheet-Android-Full-Feature-Port-Updated.zip'
+      - '.github/workflows/build-android-from-zip.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nimsheet-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl file python3 unzip zip xz-utils
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK, NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+
+      - name: Extract and validate Android source
+        id: src
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/NimSheet-Android-Full-Feature-Port-Updated.zip"
+          test -s "$ZIP"
+          unzip -t "$ZIP" >/dev/null
+          if unzip -Z1 "$ZIP" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+            echo "Unsafe path in source archive" >&2
+            exit 1
+          fi
+          DEST="$RUNNER_TEMP/nimsheet-android"
+          mkdir -p "$DEST"
+          unzip -q "$ZIP" -d "$DEST"
+          PROJECT="$DEST/NimSheet-Android"
+          test -s "$PROJECT/settings.gradle"
+          test -s "$PROJECT/app/build.gradle"
+          test -s "$PROJECT/core/nimsheet_android_api.nim"
+          echo "project=$PROJECT" >> "$GITHUB_OUTPUT"
+
+      - name: Install Nim 2.2.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nim"
+          curl --fail --show-error --location --retry 4 https://nim-lang.org/download/nim-2.2.0-linux_x64.tar.xz -o "$RUNNER_TEMP/nim.tar.xz"
+          tar -xJf "$RUNNER_TEMP/nim.tar.xz" -C "$RUNNER_TEMP/nim"
+          NIM_BIN="$(find "$RUNNER_TEMP/nim" -maxdepth 5 -type f -path '*/bin/nim' -print -quit)"
+          test -n "$NIM_BIN" && test -x "$NIM_BIN"
+          NIM_ROOT="$(dirname "$(dirname "$NIM_BIN")")"
+          "$NIM_BIN" --version | head -n 1 | grep -F 'Nim Compiler Version 2.2.0'
+          echo "NIM_HOME=$NIM_ROOT" >> "$GITHUB_ENV"
+          echo "$NIM_ROOT/bin" >> "$GITHUB_PATH"
+
+      - name: Run Nim core and application checks
+        working-directory: ${{ steps.src.outputs.project }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$NIM_HOME/bin/nim" c --app:lib --threads:on --path:legacy-nim-core --out:core/libnimsheetcore_host.so core/nimsheet_android_api.nim
+          python3 tools/native-core-smoke.py
+          bash tools/run-original-unit-tests.sh
+          node --check app/src/main/assets/app.js
+          node tools/smoke-test.js
+          python3 tools/smartapi-fixture-test.py
+          rm -f core/libnimsheetcore_host.so
+
+      - name: Build Nim native libraries for Android
+        working-directory: ${{ steps.src.outputs.project }}
+        env:
+          NDK_VERSION: '28.2.13676358'
+        run: |
+          set -euo pipefail
+          bash tools/build-nim-android-core.sh
+          test -s app/src/main/jniLibs/arm64-v8a/libnimsheetcore.so
+          test -s app/src/main/jniLibs/armeabi-v7a/libnimsheetcore.so
+          file app/src/main/jniLibs/*/libnimsheetcore.so
+
+      - name: Assemble debug APK
+        working-directory: ${{ steps.src.outputs.project }}
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify and package APK
+        working-directory: ${{ steps.src.outputs.project }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          unzip -t "$APK" >/dev/null
+          APK_LIST="$(unzip -Z1 "$APK")"
+          for ABI in arm64-v8a armeabi-v7a; do
+            grep -Fx "lib/$ABI/libnimsheetcore.so" <<< "$APK_LIST"
+            grep -Fx "lib/$ABI/libnimsheet_jni.so" <<< "$APK_LIST"
+          done
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$APK"
+          mkdir -p dist
+          cp "$APK" dist/NimSheet-Android-debug.apk
+          sha256sum dist/NimSheet-Android-debug.apk > dist/NimSheet-Android-debug.apk.sha256
+
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NimSheet-Android-debug-APK
+          path: |
+            ${{ steps.src.outputs.project }}/dist/NimSheet-Android-debug.apk
+            ${{ steps.src.outputs.project }}/dist/NimSheet-Android-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
