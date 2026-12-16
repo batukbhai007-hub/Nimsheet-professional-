@@ -71,6 +71,30 @@ jobs:
           test -s "$PROJECT/core/nimsheet_android_api.nim"
           echo "project=$PROJECT" >> "$GITHUB_OUTPUT"
 
+      - name: Configure Nim Android cross-compilers
+        working-directory: ${{ steps.src.outputs.project }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("tools/build-nim-android-core.sh")
+          s = p.read_text()
+          replacements = {
+              "arm64.android.gcc.exe": "arm64.android.clang.exe",
+              "arm64.android.gcc.linkerexe": "arm64.android.clang.linkerexe",
+              "arm.android.gcc.exe": "arm.android.clang.exe",
+              "arm.android.gcc.linkerexe": "arm.android.clang.linkerexe",
+          }
+          for old, new in replacements.items():
+              if old not in s:
+                  raise SystemExit(f"Expected compiler mapping not found: {old}")
+              s = s.replace(old, new)
+          p.write_text(s)
+          print("Configured Nim's arm64.android.clang and arm.android.clang toolchains.")
+          PY
+          grep -nE 'arm(64)?\\.android\\.clang\\.(exe|linkerexe)' tools/build-nim-android-core.sh
+
       - name: Install Nim 2.2.0
         shell: bash
         run: |
@@ -108,6 +132,8 @@ jobs:
           test -s app/src/main/jniLibs/arm64-v8a/libnimsheetcore.so
           test -s app/src/main/jniLibs/armeabi-v7a/libnimsheetcore.so
           file app/src/main/jniLibs/*/libnimsheetcore.so
+          file app/src/main/jniLibs/arm64-v8a/libnimsheetcore.so | grep -Eq 'ELF 64-bit.*ARM aarch64'
+          file app/src/main/jniLibs/armeabi-v7a/libnimsheetcore.so | grep -Eq 'ELF 32-bit.*ARM'
 
       - name: Assemble debug APK
         working-directory: ${{ steps.src.outputs.project }}
