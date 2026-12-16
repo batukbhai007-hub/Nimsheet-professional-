@@ -93,7 +93,7 @@ jobs:
           p.write_text(s)
           print("Configured Nim's arm64.android.clang and arm.android.clang toolchains.")
           PY
-          grep -nE 'arm(64)?\\.android\\.clang\\.(exe|linkerexe)' tools/build-nim-android-core.sh
+          grep -n 'android.clang.' tools/build-nim-android-core.sh
 
       - name: Install Nim 2.2.0
         shell: bash
